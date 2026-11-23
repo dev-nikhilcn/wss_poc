@@ -1,0 +1,13 @@
+# Site already terminates HTTPS on datalynkr.itcatalystindia.com.
+# These rules only apply if you use Caddy in front of the Node processes.
+# Strip the public folder prefix so the apps keep /api, /health, and /ws.
+
+datalynkr.itcatalystindia.com {
+	handle_path /wss_backend/* {
+		reverse_proxy 127.0.0.1:9696
+	}
+
+	handle_path /wss_relay/* {
+		reverse_proxy 127.0.0.1:6969
+	}
+}

@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>WSS POC Agent</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --bg: #f3f6f4;
+        --ink: #1c2b24;
+        --muted: #5f7268;
+        --line: #d5e0da;
+        --ok: #1f7a4d;
+        --bad: #a33b2d;
+        --card: #ffffff;
+        --accent: #1f6f4a;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: "Segoe UI", Tahoma, sans-serif;
+        background:
+          radial-gradient(circle at top left, #dff3e8 0, transparent 40%),
+          linear-gradient(180deg, #eef4f0, var(--bg));
+        color: var(--ink);
+        min-height: 100vh;
+      }
+      main {
+        max-width: 480px;
+        margin: 0 auto;
+        padding: 28px 20px;
+      }
+      h1 {
+        margin: 0 0 6px;
+        font-size: 1.4rem;
+      }
+      p.lead {
+        margin: 0 0 20px;
+        color: var(--muted);
+        font-size: 0.92rem;
+      }
+      .panel {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 16px;
+        margin-bottom: 14px;
+      }
+      .panel h2 {
+        margin: 0 0 12px;
+        font-size: 1rem;
+      }
+      .row {
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 8px 0;
+        border-bottom: 1px solid var(--line);
+        font-size: 0.9rem;
+      }
+      .row:last-child { border-bottom: 0; }
+      .label { color: var(--muted); }
+      .value { text-align: right; word-break: break-all; }
+      .badge {
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 0.78rem;
+        font-weight: 600;
+      }
+      .badge.on { background: #d9f2e4; color: var(--ok); }
+      .badge.off { background: #f8e2de; color: var(--bad); }
+      .form-row {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        margin-top: 8px;
+      }
+      label.field {
+        display: block;
+        color: var(--muted);
+        font-size: 0.82rem;
+        margin-bottom: 6px;
+      }
+      input[type="number"] {
+        width: 120px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 8px 10px;
+        font: inherit;
+      }
+      button {
+        border: 0;
+        border-radius: 8px;
+        padding: 8px 12px;
+        background: var(--accent);
+        color: #fff;
+        font: inherit;
+        cursor: pointer;
+      }
+      button.secondary {
+        background: #e8eee9;
+        color: var(--ink);
+      }
+      .hint {
+        margin-top: 8px;
+        font-size: 0.8rem;
+        color: var(--muted);
+      }
+      .msg {
+        margin-top: 8px;
+        font-size: 0.85rem;
+      }
+      .msg.ok { color: var(--ok); }
+      .msg.bad { color: var(--bad); }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>WSS POC Agent</h1>
+      <p class="lead">Persistent outbound WebSocket to the relay. Change the local Tally port here anytime.</p>
+
+      <section class="panel">
+        <h2>Tally port</h2>
+        <label class="field" for="tallyPort">Local Tally port</label>
+        <div class="form-row">
+          <input id="tallyPort" type="number" min="1" max="65535" step="1" />
+          <button type="button" id="savePortBtn">Apply</button>
+          <button type="button" class="secondary" id="testTallyBtn">Test</button>
+        </div>
+        <div class="hint">URL: <span id="tallyUrlPreview">-</span> · saved under app userData</div>
+        <div class="msg" id="portMessage"></div>
+      </section>
+
+      <section class="panel" id="status-panel">
+        <div class="row"><span class="label">Connection</span><span class="value" id="connected">-</span></div>
+        <div class="row"><span class="label">Registered</span><span class="value" id="registered">-</span></div>
+        <div class="row"><span class="label">Tally local</span><span class="value" id="tallyOnline">-</span></div>
+        <div class="row"><span class="label">Agent ID</span><span class="value" id="agentId">-</span></div>
+        <div class="row"><span class="label">Relay</span><span class="value" id="relayWsUrl">-</span></div>
+        <div class="row"><span class="label">Tally URL</span><span class="value" id="tallyUrl">-</span></div>
+        <div class="row"><span class="label">Queue</span><span class="value" id="queueSize">-</span></div>
+        <div class="row"><span class="label">Last ping</span><span class="value" id="lastPingAt">-</span></div>
+        <div class="row"><span class="label">Last pong</span><span class="value" id="lastPongAt">-</span></div>
+        <div class="row"><span class="label">Last error</span><span class="value" id="lastError">-</span></div>
+      </section>
+    </main>
+    <script src="./renderer.js"></script>
+  </body>
+</html>
