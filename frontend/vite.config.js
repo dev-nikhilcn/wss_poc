@@ -3,8 +3,8 @@ import react from "@vitejs/plugin-react";
 
 export default defineConfig(({ command }) => ({
   plugins: [react()],
-  // Production files are uploaded under this site folder.
-  base: command === "build" ? "/Development/wss_poc/" : "/",
+  // Production files are uploaded under public_html/wss_poc/.
+  base: command === "build" ? "/wss_poc/" : "/",
   server: {
     port: 5173,
     proxy: {

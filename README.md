@@ -111,29 +111,30 @@ Have Tally running with XML HTTP enabled on the URL in `agent/.env`.
 
 In the UI: select the agent → Send sample XML → inspect response + duration.
 
-## Deploy (datalynkr.itcatalystindia.com)
+## Deploy (datalynkr.com/wss_poc)
 
-Public paths are prefixes. Node listens on localhost. The site reverse proxy must strip the prefix and forward the WebSocket upgrade.
+Public paths are scoped under `/wss_poc/` to avoid colliding with other folders/routes. Node listens on localhost. The site reverse proxy must strip the prefix and forward the WebSocket upgrade.
 
-| Public URL | Local process |
-|------------|----------------|
-| `https://datalynkr.itcatalystindia.com/wss_backend/api/...` | backend `127.0.0.1:9696` |
-| `https://datalynkr.itcatalystindia.com/wss_relay/health` | relay `127.0.0.1:6969` |
-| `wss://datalynkr.itcatalystindia.com/wss_relay/ws` | same relay, path `/ws` after the strip |
-| `https://www.datalynkr.com/Development/wss_poc/` | contents of `frontend/dist` |
+| Public URL | Local target |
+|------------|--------------|
+| `https://datalynkr.com/wss_poc/` | `public_html/wss_poc/` (contents of `frontend/dist`) |
+| `https://datalynkr.com/wss_poc/wss_backend/api/...` | backend `127.0.0.1:9696` |
+| `https://datalynkr.com/wss_poc/wss_relay/health` | relay `127.0.0.1:6969` |
+| `wss://datalynkr.com/wss_poc/wss_relay/ws` | same relay, path `/ws` after the strip |
 
 Env files to copy on the server: `deployment/backend.env`, `deployment/relay.env`. Customer PCs use `deployment/agent.env` (unique `AGENT_ID` per PC, same `AGENT_TOKEN` as the relay).
 
-`npm run build` in `frontend` uses base `/Development/wss_poc/` and API `https://datalynkr.itcatalystindia.com/wss_backend/api`. Local `npm run dev` still uses `/api` via Vite.
+`npm run build` in `frontend` uses base `/wss_poc/` and API `https://datalynkr.com/wss_poc/wss_backend/api`. Local `npm run dev` still uses `/api` via Vite.
 
 ### Order
 
-1. **Backend.** Copy `backend/`, `npm install`, copy `deployment/backend.env` to `backend/.env`, `npm start`.
-2. **Relay.** Copy `relay/`, `npm install`, copy `deployment/relay.env` to `relay/.env`, `npm start`.
-3. **Reverse proxy** on the existing site: `/wss_backend/*` → `127.0.0.1:9696`, `/wss_relay/*` → `127.0.0.1:6969`, prefix stripped, WebSocket upgrade enabled on `/wss_relay/ws`.
-4. **Checks:** `http://127.0.0.1:6969/health`, `http://127.0.0.1:9696/api/health`, then the same paths on `https://datalynkr.itcatalystindia.com`.
-5. **Frontend.** `npm run build` in `frontend`, upload everything inside `dist/` to the `Development/wss_poc` web folder.
-6. **Agent.** Copy `deployment/agent.env` to `agent/.env` on the Tally PC, `npm start`, set the Tally port in the window, then open the page.
+1. **Clone repo outside `public_html`** (e.g. `~/wss_poc`).
+2. **Relay.** `cd relay && npm install`, copy `deployment/relay.env` to `relay/.env`, `npm start` (port `6969`).
+3. **Backend.** `cd backend && npm install`, copy `deployment/backend.env` to `backend/.env`, `npm start` (port `9696`).
+4. **Reverse proxy** on `datalynkr.com`: `/wss_poc/wss_backend/*` → `127.0.0.1:9696`, `/wss_poc/wss_relay/*` → `127.0.0.1:6969`, prefix stripped, WebSocket upgrade enabled on `/wss_poc/wss_relay/ws`.
+5. **Checks:** `http://127.0.0.1:6969/health`, `http://127.0.0.1:9696/api/health`, then the same paths on `https://datalynkr.com/wss_poc/...`.
+6. **Frontend.** `npm run build` in `frontend`, copy everything inside `dist/` into `public_html/wss_poc/`.
+7. **Agent.** Copy `deployment/agent.env` to `agent/.env` on the Tally PC, `npm start`, set the Tally port in the window, then open `https://datalynkr.com/wss_poc/`.
 
 ## Smoke checks without the UI
 
