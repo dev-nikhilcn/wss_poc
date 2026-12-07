@@ -4,6 +4,21 @@ const { config } = require("./config");
 const { createRouter } = require("./routes");
 
 const app = express();
+
+// Optional URL prefix (e.g. /wss_poc/wss_backend) for hosts like cPanel/Passenger
+// that forward the full public path instead of stripping it.
+const basePath = (process.env.BASE_PATH || "").replace(/\/+$/, "");
+if (basePath) {
+  app.use((req, _res, next) => {
+    const url = req.url || "/";
+    if (url === basePath || url.startsWith(`${basePath}/`) || url.startsWith(`${basePath}?`)) {
+      req.url = url.slice(basePath.length) || "/";
+      if (req.url.startsWith("?")) req.url = `/${req.url}`;
+    }
+    next();
+  });
+}
+
 app.use(cors());
 app.use(express.json({ limit: "20mb" }));
 app.use(express.text({ type: ["text/*", "application/xml"], limit: "20mb" }));
