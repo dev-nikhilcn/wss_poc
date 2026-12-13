@@ -2,6 +2,7 @@ const express = require("express");
 const cors = require("cors");
 const { config } = require("./config");
 const { createRouter } = require("./routes");
+const { createValidateStubRouter } = require("./validateStub");
 
 const app = express();
 
@@ -22,6 +23,10 @@ if (basePath) {
 app.use(cors());
 app.use(express.json({ limit: "20mb" }));
 app.use(express.text({ type: ["text/*", "application/xml"], limit: "20mb" }));
+if (config.validateStub) {
+  app.use("/api", createValidateStubRouter());
+  console.log("[backend] VALIDATE STUB enabled at /api/agent-relay/validate (development only)");
+}
 app.use("/api", createRouter());
 
 app.get("/", (_req, res) => {
