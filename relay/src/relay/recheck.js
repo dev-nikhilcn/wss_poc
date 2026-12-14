@@ -103,7 +103,8 @@ async function recheck(entry) {
   }
 
   if (result.kind === "unavailable" || result.kind === "refused") {
-    await handleUnavailable(entry, result.reason || `HTTP ${result.httpStatus}`);
+    const said = result.backend?.message ? `: ${result.backend.message}` : "";
+    await handleUnavailable(entry, `${result.reason || `HTTP ${result.httpStatus} ${result.reason_code || ""}`.trim()}${said}`.slice(0, 400));
     return;
   }
 

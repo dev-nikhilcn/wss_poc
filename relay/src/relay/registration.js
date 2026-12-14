@@ -220,7 +220,7 @@ async function decide(socket, ctx, register) {
   const result = await validateWithBackend({ requestType, token: ctx.token, register, previousMachineId, agentIp: ctx.ip });
 
   if (result.kind === "token") {
-    recordEvent(locId, "token_refused", eventMeta(register, ctx.ip, { reason_code: result.reason_code }));
+    recordEvent(locId, "token_refused", eventMeta(register, ctx.ip, { reason_code: result.reason_code, backend: result.backend }));
     closeWith(socket, CLOSE.TOKEN, "token_refused", {
       status: "rejected",
       reason_code: result.reason_code,
@@ -237,9 +237,10 @@ async function decide(socket, ctx, register) {
   const graceUntil = requestType === "connect" ? graceAllows(binding, register) : null;
   recordEvent(locId, "validate_unavailable", eventMeta(register, ctx.ip, {
     reason: result.reason || `HTTP ${result.httpStatus} ${result.reason_code || ""}`.trim(),
-    grace: Boolean(graceUntil)
+    grace: Boolean(graceUntil),
+    backend: result.backend
   }));
-  logger.warn("Validate API unavailable", { locId, reason: result.reason || result.httpStatus });
+  logger.warn("Validate API unavailable", { locId, reason: result.reason || result.httpStatus, backend: result.backend });
 
   if (graceUntil) {
     return accept(socket, ctx, register, binding, { graceUntil });
@@ -259,9 +260,9 @@ async function decide(socket, ctx, register) {
 const provisionByIp = createRateLimiter({ windowMs: config.provisionWindowMs, limit: config.provisionLimitPerIp });
 const provisionByToken = createRateLimiter({ windowMs: config.provisionWindowMs, limit: config.provisionLimitPerToken });
 
-function closeProvisionFailed(socket, register, ip, reason) {
-  recordEvent(null, "validate_unavailable", eventMeta(register, ip, { reason, provisioning: true }));
-  logger.warn("Validate API unavailable (new connection)", { reason });
+function closeProvisionFailed(socket, register, ip, reason, backend = null) {
+  recordEvent(null, "validate_unavailable", eventMeta(register, ip, { reason, provisioning: true, backend }));
+  logger.warn("Validate API unavailable (new connection)", { reason, backend });
   closeWith(socket, CLOSE.BACKEND_UNAVAILABLE, "backend_unavailable", {
     status: "pending",
     reason_code: "BACKEND_UNAVAILABLE",
@@ -361,7 +362,7 @@ async function provision(socket, ctx, register) {
   const result = await validateWithBackend({ requestType: "connect", token: ctx.token, register, agentIp: ctx.ip });
 
   if (result.kind === "token") {
-    recordEvent(null, "token_refused", eventMeta(register, ctx.ip, { reason_code: result.reason_code, provisioning: true }));
+    recordEvent(null, "token_refused", eventMeta(register, ctx.ip, { reason_code: result.reason_code, provisioning: true, backend: result.backend }));
     closeWith(socket, CLOSE.TOKEN, "token_refused", {
       status: "rejected",
       reason_code: result.reason_code,
@@ -371,12 +372,12 @@ async function provision(socket, ctx, register) {
   }
 
   if (result.kind !== "decision") {
-    return closeProvisionFailed(socket, register, ctx.ip, result.reason || `HTTP ${result.httpStatus} ${result.reason_code || ""}`.trim());
+    return closeProvisionFailed(socket, register, ctx.ip, result.reason || `HTTP ${result.httpStatus} ${result.reason_code || ""}`.trim(), result.backend);
   }
 
   if (!result.tally_loc_id) {
     if (result.status === "approved") {
-      return closeProvisionFailed(socket, register, ctx.ip, "approved without a valid Loc ID");
+      return closeProvisionFailed(socket, register, ctx.ip, "approved without a valid Loc ID", result.backend);
     }
     return applyProvisionDecision(socket, ctx, register, result);
   }

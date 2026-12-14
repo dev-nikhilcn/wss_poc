@@ -29,7 +29,27 @@ function answeredLocId(payload) {
  *   { kind: "token", reason_code }            401: the agent must renew its token
  *   { kind: "unavailable", reason }           5xx, timeout, network, bad answer: grace rules apply
  *   { kind: "refused", httpStatus, reason_code }   400/403: a configuration problem, not a decision
+ * Every result also carries `backend`: what the backend said, for agent_events and the log
+ * (request_id, http_status, reason_code, message; never the token).
  */
+const TOKEN_LIKE = /(Bearer\s+)?[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g;
+
+/** A short, token-free summary of the backend's answer. */
+function describeAnswer(requestId, response, payload, text) {
+  const summary = { request_id: requestId, http_status: response ? response.status : null };
+  if (payload && typeof payload === "object") {
+    if (payload.reason_code) summary.reason_code = String(payload.reason_code).slice(0, 60);
+    const message = payload.message ?? payload.error ?? payload.errors;
+    if (message !== undefined) {
+      summary.message = (typeof message === "string" ? message : JSON.stringify(message)).replace(TOKEN_LIKE, "[token]").slice(0, 300);
+    }
+    summary.fields = Object.keys(payload).slice(0, 20);
+  } else if (text) {
+    summary.body = String(text).replace(TOKEN_LIKE, "[token]").slice(0, 300);
+  }
+  return summary;
+}
+
 async function validateWithBackend({ requestType, token, register, previousMachineId = null, agentIp }) {
   if (!config.backendValidateUrl) {
     return { kind: "unavailable", reason: "BACKEND_VALIDATE_URL not set" };
@@ -47,6 +67,7 @@ async function validateWithBackend({ requestType, token, register, previousMachi
     agent_ip: agentIp || null
   };
 
+  const requestId = crypto.randomUUID();
   let response;
   try {
     response = await fetch(config.backendValidateUrl, {
@@ -54,42 +75,50 @@ async function validateWithBackend({ requestType, token, register, previousMachi
       headers: {
         "Content-Type": "application/json",
         "X-Relay-Key": config.relayKey,
-        "X-Request-Id": crypto.randomUUID(),
+        "X-Request-Id": requestId,
         Authorization: `Bearer ${token}`
       },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(config.backendTimeoutMs)
     });
   } catch (error) {
-    return { kind: "unavailable", reason: error.name === "TimeoutError" ? "timeout" : error.message };
+    return {
+      kind: "unavailable",
+      reason: error.name === "TimeoutError" ? "timeout" : error.message,
+      backend: describeAnswer(requestId, null, null, null)
+    };
   }
 
+  let text = "";
   let payload = null;
   try {
-    payload = await response.json();
+    text = await response.text();
+    payload = JSON.parse(text);
   } catch {
     payload = null;
   }
+  const backend = describeAnswer(requestId, response, payload, text);
 
   if (response.status === 401) {
-    return { kind: "token", reason_code: payload?.reason_code || "TOKEN_INVALID" };
+    return { kind: "token", reason_code: payload?.reason_code || "TOKEN_INVALID", backend };
   }
 
   if (response.status >= 500) {
-    return { kind: "unavailable", reason: `HTTP ${response.status}` };
+    return { kind: "unavailable", reason: `HTTP ${response.status}`, backend };
   }
 
   if (response.status !== 200) {
-    return { kind: "refused", httpStatus: response.status, reason_code: payload?.reason_code || null };
+    return { kind: "refused", httpStatus: response.status, reason_code: payload?.reason_code || null, backend };
   }
 
   if (!payload || !DECISIONS.has(payload.status)) {
-    return { kind: "unavailable", reason: "answer without a valid status" };
+    return { kind: "unavailable", reason: "answer without a valid status", backend };
   }
 
   const recheckSeconds = Number(payload.recheck_after_seconds);
   return {
     kind: "decision",
+    backend,
     tally_loc_id: answeredLocId(payload),
     status: payload.status,
     reason_code: payload.reason_code || null,
