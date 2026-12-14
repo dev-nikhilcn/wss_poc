@@ -3,6 +3,7 @@ const { config } = require("./config");
 const relayClient = require("./relayClient");
 const { COMPANY_LIST_XML } = require("./companyListXml");
 const { parseCompanyListFromTally } = require("./companyListParser");
+const { requireUser, requireOwnLocation } = require("./userAccess");
 
 function createRouter() {
   const router = express.Router();
@@ -27,9 +28,14 @@ function createRouter() {
     }
   });
 
-  router.get("/agents", async (_req, res) => {
+  // Signed-in users see only the agents of their own locations.
+  router.get("/agents", requireUser, async (req, res) => {
     try {
       const relay = await relayClient.listAgents();
+      if (relay.status === 200) {
+        const own = new Set(req.userLocations.map((location) => String(location.locId)));
+        relay.payload.agents = relay.payload.agents.filter((agent) => own.has(agent.agentId));
+      }
       res.status(relay.status).json(relay.payload);
     } catch (error) {
       res.status(error.status || 502).json({
@@ -40,7 +46,7 @@ function createRouter() {
     }
   });
 
-  router.get("/agents/:id/tally-status", async (req, res) => {
+  router.get("/agents/:id/tally-status", requireUser, requireOwnLocation("id"), async (req, res) => {
     const agentId = String(req.params.id || "").trim();
     if (!agentId) {
       res.status(400).json({ ok: false, error: "agent id required" });
@@ -61,7 +67,7 @@ function createRouter() {
     }
   });
 
-  router.get("/agents/:id/companies", async (req, res) => {
+  router.get("/agents/:id/companies", requireUser, requireOwnLocation("id"), async (req, res) => {
     const agentId = String(req.params.id || "").trim();
     if (!agentId) {
       res.status(400).json({ ok: false, error: "agent id required" });
@@ -113,7 +119,7 @@ function createRouter() {
     }
   });
 
-  router.post("/agents/:id/tally", async (req, res) => {
+  router.post("/agents/:id/tally", requireUser, requireOwnLocation("id"), async (req, res) => {
     const agentId = String(req.params.id || "").trim();
     const xml =
       typeof req.body === "string"
