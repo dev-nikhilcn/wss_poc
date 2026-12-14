@@ -19,6 +19,8 @@ const config = {
   validateStub: process.env.VALIDATE_STUB === "true",
   stubRecheckSeconds: intEnv("STUB_RECHECK_SECONDS", 86400),
   stubRebindPolicy: process.env.STUB_REBIND_POLICY === "pending" ? "pending" : "approve",
+  // Local test controls of the stub (/api/stub/*). Leave off on the server.
+  stubControls: process.env.STUB_CONTROLS === "true",
   // Portal used for sign-in and for the list of the user's Tally connections (Loc IDs).
   portalApiBase: (process.env.PORTAL_API_BASE || "https://datalynkr.itcatalystindia.com/api").replace(/\/+$/, ""),
   portalTimeoutMs: intEnv("PORTAL_TIMEOUT_MS", 15000),

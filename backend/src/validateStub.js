@@ -86,10 +86,12 @@ function createValidateStubRouter() {
     });
   });
 
-  // Test controls: only from this machine.
+  // Test controls: off unless STUB_CONTROLS=true (never on the server), and then only from this machine,
+  // never through a proxy (Apache/Passenger add forwarding headers; the peer address alone can look local).
   router.use("/stub", (req, res, next) => {
     const ip = String(req.socket.remoteAddress || "").replace(/^::ffff:/, "");
-    if (ip !== "127.0.0.1" && ip !== "::1") {
+    const proxied = Boolean(req.headers["x-forwarded-for"] || req.headers["x-forwarded-host"] || req.headers["x-real-ip"]);
+    if (!config.stubControls || proxied || (ip !== "127.0.0.1" && ip !== "::1")) {
       res.status(403).json({ ok: false });
       return;
     }
