@@ -7,6 +7,7 @@ const bindings = require("../db/bindingStore");
 const { recordEvent } = require("../db/auditLog");
 const { validateWithBackend } = require("./backendValidate");
 const { sendJson, closeWith, CLOSE } = require("./socketIo");
+const { createRateLimiter } = require("../utils/rateLimit");
 
 const HEX64 = /^[0-9a-f]{64}$/i;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -18,12 +19,14 @@ function text(value, max) {
 /** Shape check of the register message (§2.2). Returns a clean copy, or null. */
 function parseRegister(message) {
   const device = message?.device;
-  const locId = Number(message?.tally_loc_id);
+  // No Loc ID yet (§2.6): allowed only for "connect"; the backend creates or finds the location.
+  const provisioning = message?.request_type === "connect" && message?.tally_loc_id == null;
+  const locId = provisioning ? null : Number(message?.tally_loc_id);
   const port = Number(message?.tally_port);
 
   const valid = message?.type === "register"
     && (message.request_type === "connect" || message.request_type === "rebind")
-    && Number.isSafeInteger(locId) && locId > 0
+    && (provisioning || (Number.isSafeInteger(locId) && locId > 0))
     && text(message.tally_serial_no, 40)
     && (message.tally_account_id == null || text(message.tally_account_id, 190) || message.tally_account_id === "")
     && Number.isInteger(port) && port > 0 && port < 65536
@@ -251,6 +254,141 @@ async function decide(socket, ctx, register) {
   return null;
 }
 
+// ---------------------------------------------------------------- new connection (§2.6)
+
+const provisionByIp = createRateLimiter({ windowMs: config.provisionWindowMs, limit: config.provisionLimitPerIp });
+const provisionByToken = createRateLimiter({ windowMs: config.provisionWindowMs, limit: config.provisionLimitPerToken });
+
+function closeProvisionFailed(socket, register, ip, reason) {
+  recordEvent(null, "validate_unavailable", eventMeta(register, ip, { reason, provisioning: true }));
+  logger.warn("Validate API unavailable (new connection)", { reason });
+  closeWith(socket, CLOSE.BACKEND_UNAVAILABLE, "backend_unavailable", {
+    status: "pending",
+    reason_code: "BACKEND_UNAVAILABLE",
+    message: "The Datalynkr server could not create this connection right now. Retrying shortly.",
+    retry_after_seconds: 60
+  });
+  return null;
+}
+
+/** The backend's answer for a new location, with the Loc ID lock held. Never keeps the socket. */
+async function applyProvisionDecision(socket, ctx, register, decision) {
+  const locId = decision.tally_loc_id;
+  const forLoc = { ...register, tally_loc_id: locId };
+
+  if (decision.status === "approved") {
+    // The backend may hand back an existing location: the usual one-PC and one-agent rules still hold.
+    const live = registry.get(locId);
+    if (registry.isLive(live) && live.register.device.install_id !== register.device.install_id) {
+      recordEvent(locId, "already_connected", eventMeta(register, ctx.ip, { connected_install_id: live.register.device.install_id, provisioning: true }));
+      closeWith(socket, CLOSE.ALREADY_CONNECTED, "already_connected", {
+        status: "rejected", tally_loc_id: locId, reason_code: "ALREADY_CONNECTED", message: describeOtherConnection(live)
+      });
+      return null;
+    }
+
+    const binding = await bindings.getBinding(locId);
+    if (binding && binding.status === "approved" && binding.machine_id && binding.machine_id !== register.device.machine_id) {
+      recordEvent(locId, "device_mismatch", eventMeta(register, ctx.ip, { bound_machine_id: binding.machine_id, provisioning: true }));
+      closeWith(socket, CLOSE.DEVICE_MISMATCH, "device_mismatch", {
+        status: "rejected",
+        tally_loc_id: locId,
+        reason_code: "DEVICE_MISMATCH",
+        message: `This Tally location is linked to another computer (${binding.hostname || "unknown"}). Choose "Use this PC" to move it here.`,
+        can_rebind: true
+      });
+      return null;
+    }
+  }
+
+  if (locId) {
+    await bindings.saveDecision(locId, forLoc, decision, ctx.ip);
+  }
+  recordEvent(locId, decision.status, eventMeta(register, ctx.ip, {
+    request_type: "connect",
+    provisioning: true,
+    reason_code: decision.reason_code
+  }));
+
+  if (decision.status === "approved") {
+    // The agent saves its setup with this Loc ID and reconnects; step 6 then approves without a backend call.
+    logger.info("New connection approved", { locId, hostname: register.device.hostname, ip: ctx.ip });
+    closeWith(socket, CLOSE.NORMAL, "provisioned", {
+      status: "approved",
+      tally_loc_id: locId,
+      message: decision.message || "OK"
+    });
+    return null;
+  }
+
+  if (decision.status === "pending") {
+    closeWith(socket, CLOSE.PENDING, "pending_approval", {
+      status: "pending",
+      ...(locId ? { tally_loc_id: locId } : {}),
+      reason_code: decision.reason_code || "AWAITING_ADMIN",
+      message: decision.message || "Waiting for approval",
+      retry_after_seconds: config.pendingRetrySeconds
+    });
+    return null;
+  }
+
+  closeWith(socket, CLOSE.REJECTED, "rejected", {
+    status: "rejected",
+    ...(locId ? { tally_loc_id: locId } : {}),
+    reason_code: decision.reason_code || null,
+    message: decision.message || "This agent was not approved."
+  });
+  return null;
+}
+
+async function provision(socket, ctx, register) {
+  const tokenKey = crypto.createHash("sha256").update(String(ctx.token || "")).digest("hex");
+  const byIp = provisionByIp.hit(ctx.ip || "unknown");
+  const byToken = byIp.allowed ? provisionByToken.hit(tokenKey) : { allowed: true };
+
+  if (!byIp.allowed || !byToken.allowed) {
+    const retryAfter = Math.max(byIp.retryAfterSeconds || 0, byToken.retryAfterSeconds || 0, 60);
+    recordEvent(null, "provision_rate_limited", eventMeta(register, ctx.ip, { by: byIp.allowed ? "token" : "ip" }));
+    closeWith(socket, CLOSE.PENDING, "rate_limited", {
+      status: "pending",
+      reason_code: "RATE_LIMITED",
+      message: "Too many attempts to create a connection. Please wait a few minutes and try again.",
+      retry_after_seconds: retryAfter
+    });
+    return null;
+  }
+
+  const result = await validateWithBackend({ requestType: "connect", token: ctx.token, register, agentIp: ctx.ip });
+
+  if (result.kind === "token") {
+    recordEvent(null, "token_refused", eventMeta(register, ctx.ip, { reason_code: result.reason_code, provisioning: true }));
+    closeWith(socket, CLOSE.TOKEN, "token_refused", {
+      status: "rejected",
+      reason_code: result.reason_code,
+      message: "Your login has expired. Please sign in again."
+    });
+    return null;
+  }
+
+  if (result.kind !== "decision") {
+    return closeProvisionFailed(socket, register, ctx.ip, result.reason || `HTTP ${result.httpStatus} ${result.reason_code || ""}`.trim());
+  }
+
+  if (!result.tally_loc_id) {
+    if (result.status === "approved") {
+      return closeProvisionFailed(socket, register, ctx.ip, "approved without a valid Loc ID");
+    }
+    return applyProvisionDecision(socket, ctx, register, result);
+  }
+
+  return withLock(result.tally_loc_id, async () => {
+    if (socket.readyState !== 1) {
+      return null;
+    }
+    return applyProvisionDecision(socket, ctx, register, result);
+  });
+}
+
 /** Entry point for the first message on a socket. */
 async function handleRegister(socket, ctx, message) {
   const register = parseRegister(message);
@@ -262,6 +400,16 @@ async function handleRegister(socket, ctx, message) {
   }
 
   try {
+    if (register.tally_loc_id === null) {
+      // One new-connection attempt per PC at a time.
+      return await withLock(`provision:${register.device.machine_id}`, async () => {
+        if (socket.readyState !== 1) {
+          return null;
+        }
+        return provision(socket, ctx, register);
+      });
+    }
+
     return await withLock(register.tally_loc_id, async () => {
       if (socket.readyState !== 1) {
         return null;

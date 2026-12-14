@@ -87,6 +87,7 @@ These headers keep out browsers, Postman and casual scripts. They are not a secr
 ```
 
 - `request_type`: `connect` normally; `rebind` when the user chose **"Use this PC"** (then `previous_machine_id` is the bound machine).
+- `tally_loc_id`: a positive integer, or **`null` only with `request_type: "connect"`**, when the account has no Tally connection yet. The backend then creates (or finds) the location; see §2.6.
 - `tally_account_id` is read from Tally (CP_GetAccID) when connecting; it is `null` if Tally is closed or the licence is educational.
 - `machine_id` = sha256 of the Windows `MachineGuid`. `install_id` is created at first start and stored encrypted.
 
@@ -95,6 +96,7 @@ These headers keep out browsers, Postman and casual scripts. They are not a secr
 | # | Condition | Result |
 |---|---|---|
 | 1 | Register missing or malformed within 10 s | close `4008` |
+| 1a | `tally_loc_id` is `null` (`connect` only) | new connection: §2.6 instead of steps 2–7 |
 | 2 | Loc ID has a live connection from **another** `install_id`, and this is not a `rebind` | `rejected ALREADY_CONNECTED`, close `4005` (the existing agent keeps running) |
 | 3 | Loc ID has a live connection from the **same** `install_id` (a reconnect overtaking the old socket) | the old socket is closed `4011`; continue |
 | 4 | Binding is `revoked` | treated like no approval: step 7 asks the backend again (revoke is used after the backend changed its own decision) |
@@ -115,13 +117,18 @@ When the `mac` differs from the stored one, the relay logs a `mac_changed` event
 { "type": "register_result", "status": "rejected", "reason_code": "DEVICE_MISMATCH", "message": "This Tally is linked to another computer (OFFICE-PC).", "can_rebind": true }
 ```
 
-After `pending` or `rejected` the relay closes the socket with the matching code (§2.5). Only `approved` keeps it open.
+After `pending` or `rejected` the relay closes the socket with the matching code (§2.5). Only `approved` keeps it open, except for a new connection (§2.6), whose results carry `tally_loc_id`:
+
+```json
+{ "type": "register_result", "status": "approved", "tally_loc_id": 990100, "message": "OK" }
+{ "type": "register_result", "status": "pending",  "tally_loc_id": 990100, "reason_code": "AWAITING_ADMIN", "message": "Waiting for admin approval", "retry_after_seconds": 300 }
+```
 
 ### 2.5 Close codes and what the agent does
 
 | Code | Meaning | Agent |
 |---|---|---|
-| `1000` | Normal close (agent logout, relay restart) | reconnect with backoff unless signed out |
+| `1000` | Normal close (agent logout, relay restart). Reason `provisioned`: a new connection was created (§2.6) | reconnect with backoff unless signed out. After `provisioned`: save the setup with the new `tally_loc_id`, then connect normally |
 | `1001` | Relay shutting down | reconnect with backoff |
 | `4001` | Token expired or invalid | renew the token (`/regenerate-token`) and reconnect once; if renewal fails, sign out (no automatic login) |
 | `4002` | Heartbeat timeout | reconnect with backoff |
@@ -136,6 +143,28 @@ After `pending` or `rejected` the relay closes the socket with the matching code
 | `4012` | Backend could not be reached and there is no valid approval | reconnect after 60 s |
 
 **Backoff:** 1 s, 2 s, 4 s … up to 60 s, with ±20 % jitter, reset after 60 s connected.
+
+### 2.6 New connection (account without a Loc ID)
+
+For a user whose account has no Tally connection yet:
+
+1. The user enters the Tally port in the agent; the agent reads the Tally serial number and account ID from Tally.
+2. The agent connects with the usual headers (§2.1) and sends the register with `"request_type": "connect"` and `"tally_loc_id": null`. `previous_machine_id` is `null`.
+3. **Rate limit:** at most `PROVISION_LIMIT_PER_IP` (10) such registers per agent IP and `PROVISION_LIMIT_PER_TOKEN` (5) per token in `PROVISION_WINDOW_MS` (10 min). Over the limit: `pending RATE_LIMITED` with `retry_after_seconds`, close `4007`. The validate API is not called.
+4. The relay calls validate (§4) with `request_type: "connect"` and `tally_loc_id: null`. The backend finds or creates the location and returns its ID in `tally_loc_id`, `tally_locid`, `loc_id` or `id`. The relay checks them in that order and uses the first one that holds a positive integer.
+5. The relay acts on the answer:
+
+| Answer | Relay |
+|---|---|
+| `approved` with a Loc ID | Saves the binding for that Loc ID with this `machine_id` (event `approved`, `detail.provisioning: true`), sends `register_result approved` with `tally_loc_id`, closes `1000` `provisioned`. The socket is not kept: the agent saves its setup and reconnects normally, and step 6 of §2.3 approves it with no backend call |
+| `approved` with a Loc ID that is bound to another PC, or connected from another install | `rejected DEVICE_MISMATCH` (`4004`) or `ALREADY_CONNECTED` (`4005`), with `tally_loc_id`; the binding is not changed |
+| `approved` with no valid Loc ID | treated as a backend error: close `4012` |
+| `pending` | `register_result pending` (with `tally_loc_id` when given; the agent saves it), close `4007` |
+| `rejected` | close `4006`, as now |
+| `401` | close `4001`, as now |
+| No answer / `5xx` / `400` / `403` | close `4012` (no grace: there is no earlier approval) |
+
+Two new-connection attempts from the same PC are handled one after the other.
 
 ---
 
@@ -446,6 +475,7 @@ CREATE TABLE request_log (
 | `BACKEND_VALIDATE_URL` | `https://…/api/agent-relay/validate` | dev: the stub in `wss_poc/backend` |
 | `BACKEND_TIMEOUT_MS` | `10000` | |
 | `RECHECK_GRACE_HOURS` | `6` | |
+| `PROVISION_WINDOW_MS` / `PROVISION_LIMIT_PER_IP` / `PROVISION_LIMIT_PER_TOKEN` | `600000` / `10` / `5` | registers without a Loc ID (§2.6) |
 | `DB_HOST` / `DB_PORT` / `DB_NAME` / `DB_USER` / `DB_PASSWORD` | | production: `localhost` |
 | `REQUEST_TIMEOUT_MS` | `120000` | default for §5 |
 | `HEARTBEAT_INTERVAL_MS` / `HEARTBEAT_MISS_LIMIT` | `25000` / `3` | |

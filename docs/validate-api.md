@@ -74,7 +74,7 @@ POST {BACKEND_BASE}/api/agent-relay/validate
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `request_type` | `"connect"` \| `"recheck"` \| `"rebind"` | yes | See section 1 |
-| `tally_loc_id` | integer | yes | The Tally location the agent is configured for (from `/tally/connections/all`) |
+| `tally_loc_id` | integer \| null | yes, may be `null` | The Tally location the agent is configured for (from `/tally/connections/all`). **`null` only with `connect`**, when the account has no Tally connection yet: see section 3a |
 | `tally_serial_no` | string | yes | Tally serial number, read from Tally's licence |
 | `tally_account_id` | string \| null | yes, may be `null` | Tally account ID from the licence. `null` when Tally is closed at connect time or the licence is educational. Do not reject only because it is `null`; check it when present |
 | `tally_port` | integer | yes | Port Tally listens on |
@@ -141,6 +141,26 @@ The agent shows `message` and retries every 5 minutes. **Not connected.**
 
 **Not connected.** The relay closes the connection and the agent shows `message` to the user exactly as written, so it should be clear to a non-technical user.
 
+### 3a. Register without a Loc ID (`tally_loc_id: null`)
+
+Sent only with `request_type: "connect"`, when the user's account has no Tally connection yet. The backend runs the usual checks (section 4, without the Loc ID ownership check) and then **finds or creates** the location for this Tally (`tally_serial_no`, `tally_account_id`, `tally_port`). It returns the Loc ID with the decision:
+
+```json
+{
+  "status": "approved",
+  "tally_loc_id": 990100,
+  "user_id": 123,
+  "org_id": 45,
+  "recheck_after_seconds": 86400,
+  "message": "OK"
+}
+```
+
+- The field may be named `tally_loc_id`, `tally_locid`, `loc_id` or `id`. The relay checks them in that order and uses the first one that holds a positive integer.
+- `approved` without a valid Loc ID is treated as a backend error, and the agent retries later.
+- `pending` may carry the Loc ID too; the agent saves it and retries.
+- **Required: the same `tally_serial_no` always returns the same Loc ID.** A repeat call (retry after a timeout, network drop, double click, agent closed before saving setup) must find the location created earlier, not create another one. Confirmed by the backend team.
+
 ### Errors
 
 | HTTP | Body | Relay does |
@@ -148,7 +168,7 @@ The agent shows `message` and retries every 5 minutes. **Not connected.**
 | `401` | `{"reason_code":"TOKEN_EXPIRED","message":"..."}` | Asks the agent to renew its token, then calls again once |
 | `401` | `{"reason_code":"TOKEN_INVALID","message":"..."}` | Same as above; if the second call also fails, the agent is rejected and the user must sign in again |
 | `403` | `{"reason_code":"BAD_RELAY_KEY"}` | Logs an alarm; the agent is not connected |
-| `400` | `{"reason_code":"BAD_REQUEST","message":"tally_loc_id missing"}` | Logs it; the agent is not connected |
+| `400` | `{"reason_code":"BAD_REQUEST","message":"tally_loc_id missing"}` (on `recheck` / `rebind`) | Logs it; the agent is not connected |
 | `5xx` / no answer within 10 s | any | Backend unavailable (see section 7) |
 
 ### `reason_code` values
@@ -265,7 +285,9 @@ Cases the backend should handle (the relay's tests will cover them):
 | 8 | `rebind` with admin approval required | `200 pending AWAITING_ADMIN` |
 | 9 | `rebind` after the admin approved | `200 approved` |
 | 10 | Same request sent twice | Same answer both times |
-| 11 | `tally_loc_id` missing | `400 BAD_REQUEST` |
+| 11 | `tally_loc_id` missing on `recheck` or `rebind` | `400 BAD_REQUEST` |
+| 12 | `connect` with `tally_loc_id: null`, new Tally serial | `200 approved` with a new Loc ID |
+| 13 | Case 12 sent again | Same Loc ID as case 12 |
 
 ---
 

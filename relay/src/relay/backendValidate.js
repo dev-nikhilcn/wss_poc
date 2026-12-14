@@ -4,6 +4,26 @@ const { config } = require("../config");
 const DECISIONS = new Set(["approved", "pending", "rejected"]);
 
 /**
+ * The Loc ID in the answer, for a register sent without one (§2.6). The backend may name the
+ * field tally_loc_id, tally_locid, loc_id or id: the first one holding a positive integer wins.
+ */
+const LOC_ID_FIELDS = ["tally_loc_id", "tally_locid", "loc_id", "id"];
+
+function answeredLocId(payload) {
+  for (const name of LOC_ID_FIELDS) {
+    const raw = payload[name];
+    if (raw === undefined || raw === null || !/^\d+$/.test(String(raw).trim())) {
+      continue;
+    }
+    const value = Number(raw);
+    if (Number.isSafeInteger(value) && value > 0) {
+      return value;
+    }
+  }
+  return null;
+}
+
+/**
  * Calls the backend's validate API (docs/validate-api.md). Resolves to one of:
  *   { kind: "decision", status, reason_code, message, user_id, org_id, recheckAfterMs }
  *   { kind: "token", reason_code }            401: the agent must renew its token
@@ -70,6 +90,7 @@ async function validateWithBackend({ requestType, token, register, previousMachi
   const recheckSeconds = Number(payload.recheck_after_seconds);
   return {
     kind: "decision",
+    tally_loc_id: answeredLocId(payload),
     status: payload.status,
     reason_code: payload.reason_code || null,
     message: payload.message || null,

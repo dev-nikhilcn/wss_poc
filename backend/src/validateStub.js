@@ -11,12 +11,19 @@ const { config } = require("./config");
  *   token "invalid…" or empty  → 401 TOKEN_INVALID
  *   missing fields             → 400 BAD_REQUEST
  *   rebind                     → STUB_REBIND_POLICY: "approve" (default) or "pending"
+ *   connect with no Loc ID     → approved with a new Loc ID per tally_serial_no (990100, 990101, …;
+ *                                the same serial gets the same id again). Field name: tally_loc_id,
+ *                                or the one set through POST /stub/provision-field (tally_locid, loc_id, id)
  *   everything else            → approved (recheck after STUB_RECHECK_SECONDS)
  * Per-location overrides and a simulated outage are set through /stub/* below (tests only).
  */
 const overrides = new Map();
 let outage = null;
 const calls = [];
+// Locations "created" for registers without a Loc ID: tally_serial_no → Loc ID.
+const provisioned = new Map();
+let nextProvisionedId = 990100;
+let provisionField = "tally_loc_id";
 
 function sendReason(res, status, reasonCode, message) {
   res.status(status).json({ reason_code: reasonCode, message });
@@ -24,8 +31,9 @@ function sendReason(res, status, reasonCode, message) {
 
 function validRequest(body) {
   const device = body?.device;
+  const noLocId = body?.tally_loc_id === null || body?.tally_loc_id === undefined;
   return ["connect", "recheck", "rebind"].includes(body?.request_type)
-    && Number.isSafeInteger(Number(body.tally_loc_id))
+    && (noLocId ? body.request_type === "connect" : Number.isSafeInteger(Number(body.tally_loc_id)) && Number(body.tally_loc_id) > 0)
     && typeof body.tally_serial_no === "string"
     && typeof body.username === "string"
     && device && typeof device.machine_id === "string" && typeof device.install_id === "string";
@@ -65,10 +73,21 @@ function createValidateStubRouter() {
       return;
     }
 
-    const locId = Number(req.body.tally_loc_id);
+    // No Loc ID: find or create the location for this Tally serial, as the real backend does.
+    let createdLocId = null;
+    if (req.body.tally_loc_id === null || req.body.tally_loc_id === undefined) {
+      const serial = req.body.tally_serial_no;
+      if (!provisioned.has(serial)) {
+        provisioned.set(serial, nextProvisionedId++);
+      }
+      createdLocId = provisioned.get(serial);
+    }
+
+    const locId = createdLocId ?? Number(req.body.tally_loc_id);
+    const withLocId = (answer) => (createdLocId ? { ...answer, [provisionField]: createdLocId } : answer);
     const override = overrides.get(locId);
     if (override) {
-      res.json(override);
+      res.json(withLocId(override));
       return;
     }
 
@@ -77,13 +96,13 @@ function createValidateStubRouter() {
       return;
     }
 
-    res.json({
+    res.json(withLocId({
       status: "approved",
       user_id: 1,
       org_id: 1,
       recheck_after_seconds: config.stubRecheckSeconds,
       message: "OK (stub)"
-    });
+    }));
   });
 
   // Test controls: off unless STUB_CONTROLS=true (never on the server), and then only from this machine,
@@ -108,6 +127,19 @@ function createValidateStubRouter() {
   router.post("/stub/outage", (req, res) => {
     outage = req.body?.mode || null;
     res.json({ ok: true, outage });
+  });
+  // Which field carries a created Loc ID: tally_loc_id (default), tally_locid, loc_id or id.
+  router.post("/stub/provision-field", (req, res) => {
+    const field = req.body?.field;
+    if (!["tally_loc_id", "tally_locid", "loc_id", "id"].includes(field)) {
+      res.status(400).json({ ok: false });
+      return;
+    }
+    provisionField = field;
+    res.json({ ok: true, field });
+  });
+  router.get("/stub/provisioned", (_req, res) => {
+    res.json({ ok: true, locations: Object.fromEntries(provisioned) });
   });
   router.get("/stub/calls", (_req, res) => {
     res.json({ ok: true, calls });

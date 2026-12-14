@@ -38,6 +38,10 @@ const config = {
   pendingRetrySeconds: intEnv("PENDING_RETRY_SECONDS", 300),
   tokenReplyTimeoutMs: intEnv("TOKEN_REPLY_TIMEOUT_MS", 30000),
   registerTimeoutMs: intEnv("REGISTER_TIMEOUT_MS", 10000),
+  // Registers without a Loc ID (new connection, §2.6): attempts per window, per agent IP and per token.
+  provisionWindowMs: intEnv("PROVISION_WINDOW_MS", 10 * 60 * 1000),
+  provisionLimitPerIp: intEnv("PROVISION_LIMIT_PER_IP", 10),
+  provisionLimitPerToken: intEnv("PROVISION_LIMIT_PER_TOKEN", 5),
 
   db: {
     host: process.env.DB_HOST || "localhost",
